@@ -1,5 +1,7 @@
 import json
+import logging
 import re
+import uuid
 from datetime import date, datetime
 from typing import Any
 
@@ -10,6 +12,7 @@ from app.config import get_settings
 from app.database import get_supabase_client
 from app.models import AppSettings, RecurringExpense, SpendEntry
 
+logger = logging.getLogger("uvicorn.error")
 settings = get_settings()
 
 
@@ -211,10 +214,73 @@ def _resolve_receipt_date(
     return datetime.utcnow().date(), False
 
 
+def save_receipt_file_to_storage(
+    image_data: bytes,
+    mime_type: str = "image/jpeg",
+    month: str | None = None,
+) -> str | None:
+    """Uploads the receipt image into Supabase Storage 'receipts' bucket and returns storage path."""
+    if not image_data:
+        return None
+    try:
+        client = get_supabase_client()
+        ext = "jpg"
+        mime_lower = (mime_type or "").lower()
+        if "png" in mime_lower:
+            ext = "png"
+        elif "webp" in mime_lower:
+            ext = "webp"
+        elif "pdf" in mime_lower:
+            ext = "pdf"
+        elif "gif" in mime_lower:
+            ext = "gif"
+
+        period = month if (month and len(month) == 7) else datetime.utcnow().strftime("%Y-%m")
+        unique_name = f"receipt_{datetime.utcnow().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:8]}.{ext}"
+        storage_path = f"{period}/{unique_name}"
+
+        file_options = {"content-type": mime_type or "image/jpeg", "upsert": "false"}
+        client.storage.from_("receipts").upload(
+            path=storage_path,
+            file=image_data,
+            file_options=file_options,
+        )
+        logger.info(f"Successfully uploaded receipt to Supabase storage: {storage_path}")
+        return storage_path
+    except Exception as exc:
+        logger.warning(f"Could not upload receipt to Supabase storage 'receipts': {exc}")
+        return None
+
+
+def get_receipt_signed_url(storage_path: str, expires_in: int = 3600) -> str | None:
+    """Generates a signed temporary URL for a receipt stored in Supabase Storage."""
+    if not storage_path:
+        return None
+    try:
+        client = get_supabase_client()
+        res = client.storage.from_("receipts").create_signed_url(
+            path=storage_path,
+            expires_in=expires_in,
+        )
+        if isinstance(res, dict):
+            return res.get("signedURL") or res.get("signedUrl") or res.get("url")
+        return str(res)
+    except Exception as exc:
+        logger.warning(f"Could not generate signed URL for {storage_path}: {exc}")
+        try:
+            public_res = client.storage.from_("receipts").get_public_url(storage_path)
+            if isinstance(public_res, dict):
+                return public_res.get("publicURL") or public_res.get("publicUrl")
+            return str(public_res)
+        except Exception:
+            return None
+
+
 def _save_receipt_line_items(
     line_items: list[dict[str, Any]],
     receipt_date: date,
     merchant: str = "Receipt Merchant",
+    receipt_path: str | None = None,
 ) -> int:
     if not line_items:
         return 0
@@ -248,23 +314,42 @@ def _save_receipt_line_items(
         except (ValueError, TypeError):
             amount = 0.0
 
-        rows.append(
-            {
-                "date": date_str,
-                "amount": amount,
-                "category": category,
-                "merchant": merchant if merchant and merchant != "Unknown Merchant" else description,
-                "notes": f"Receipt item: {description}",
-                "source": "receipt_ai",
-                "month": month_key,
-            }
-        )
+        entry_row = {
+            "date": date_str,
+            "amount": amount,
+            "category": category,
+            "merchant": merchant if merchant and merchant != "Unknown Merchant" else description,
+            "notes": f"Receipt item: {description}",
+            "source": "receipt_ai",
+            "month": month_key,
+        }
+        if receipt_path:
+            entry_row["receipt_path"] = receipt_path
+        rows.append(entry_row)
 
     if not rows:
         return 0
 
-    result = get_supabase_client().table("spend_entries").insert(rows).execute()
-    return len(result.data or [])
+    try:
+        result = get_supabase_client().table("spend_entries").insert(rows).execute()
+        return len(result.data or [])
+    except Exception as exc:
+        # Fallback if receipt_path column does not exist yet on Supabase spend_entries table
+        if receipt_path and ("receipt_path" in str(exc) or "column" in str(exc).lower()):
+            logger.warning(
+                f"spend_entries table missing receipt_path column; inserting without it: {exc}"
+            )
+            fallback_rows = [
+                {k: v for k, v in r.items() if k != "receipt_path"} for r in rows
+            ]
+            result = (
+                get_supabase_client()
+                .table("spend_entries")
+                .insert(fallback_rows)
+                .execute()
+            )
+            return len(result.data or [])
+        raise
 
 
 def get_supabase_table(name: str):
@@ -438,11 +523,33 @@ def analyze_receipt_image(
     if not notes:
         notes = f"{merchant} receipt with {len(normalized_line_items)} extracted item(s)."
 
+    # Automatically upload receipt image to Supabase Storage 'receipts' bucket
+    receipt_path = save_receipt_file_to_storage(
+        image_data=image_data,
+        mime_type=mime_type,
+        month=month or resolved_date.strftime("%Y-%m"),
+    )
+    receipt_url = get_receipt_signed_url(receipt_path) if receipt_path else None
+
     imported_rows = _save_receipt_line_items(
         line_items=normalized_line_items,
         receipt_date=resolved_date,
         merchant=merchant,
+        receipt_path=receipt_path,
     )
+
+    # Record extraction metadata in receipt_extractions table
+    try:
+        extraction_data = {
+            "month": resolved_date.strftime("%Y-%m"),
+            "source": "gemini",
+            "payload": json.dumps(payload),
+        }
+        if receipt_path:
+            extraction_data["receipt_path"] = receipt_path
+        get_supabase_client().table("receipt_extractions").insert(extraction_data).execute()
+    except Exception as exc:
+        logger.warning(f"Could not record receipt_extractions entry: {exc}")
 
     return {
         "merchant": merchant,
@@ -454,6 +561,8 @@ def analyze_receipt_image(
         "notes": notes,
         "raw_text": text,
         "imported_rows": imported_rows,
+        "receipt_path": receipt_path,
+        "receipt_url": receipt_url,
     }
 
 
@@ -558,7 +667,7 @@ def update_manual_spend(entry_id: int, payload: dict[str, Any]) -> SpendEntry:
         key: value
         for key, value in payload.items()
         if key != "id"
-        and key in {"date", "amount", "category", "merchant", "notes", "source"}
+        and key in {"date", "amount", "category", "merchant", "notes", "source", "receipt_path"}
         and value is not None
     }
     row = _serialize_dates_for_supabase(row)

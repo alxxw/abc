@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
 
-export default function ReceiptResultView({ result }) {
+export default function ReceiptResultView({ result, onViewReceipt }) {
   const [showRaw, setShowRaw] = useState(false);
 
   if (!result) return null;
 
   const lineItems = Array.isArray(result.line_items) ? result.line_items : [];
+  const hasStorageReceipt = Boolean(result.receipt_url || result.receipt_path);
 
   return (
     <div className="receipt-result-card">
@@ -27,8 +28,34 @@ export default function ReceiptResultView({ result }) {
               ✓ {result.imported_rows} item{result.imported_rows !== 1 ? 's' : ''} imported
             </span>
           )}
+          {hasStorageReceipt && (
+            <span className="receipt-stored-pill" title="Saved to Supabase Storage bucket 'receipts'">
+              ☁️ Saved to Storage
+            </span>
+          )}
         </div>
       </div>
+
+      {hasStorageReceipt && (
+        <div className="receipt-storage-action-row">
+          <button
+            type="button"
+            className="view-receipt-action-btn"
+            onClick={() =>
+              onViewReceipt &&
+              onViewReceipt({
+                url: result.receipt_url,
+                path: result.receipt_path,
+                merchant: result.merchant,
+                date: result.date,
+                amount: result.monthly_total,
+              })
+            }
+          >
+            🔍 View Uploaded Receipt Image
+          </button>
+        </div>
+      )}
 
       {result.notes && (
         <div className="receipt-notes-box">

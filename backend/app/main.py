@@ -27,6 +27,7 @@ from app.services import (
     ensure_seed_user,
     get_dashboard_summary,
     get_gemini_key,
+    get_receipt_signed_url,
     save_gemini_key,
     save_recurring_expense,
     update_manual_spend,
@@ -125,6 +126,42 @@ async def analyze_receipt(
         override_api_key=override_key,
     )
     return payload
+
+
+@api_router.get("/receipt/url")
+def get_receipt_url(
+    path: str,
+    user: BudgetUser = Depends(get_current_user),
+) -> dict:
+    clean_path = path.strip()
+    if not clean_path:
+        raise HTTPException(status_code=400, detail="Receipt path is required")
+    url = get_receipt_signed_url(clean_path, expires_in=3600)
+    if not url:
+        raise HTTPException(
+            status_code=404,
+            detail="Could not generate receipt URL. Please ensure bucket 'receipts' exists in Supabase Storage.",
+        )
+    return {"url": url, "path": clean_path}
+
+
+@api_router.get("/receipts")
+def list_receipts(
+    user: BudgetUser = Depends(get_current_user),
+) -> list[dict]:
+    client = get_supabase_client()
+    try:
+        resp = (
+            client.table("spend_entries")
+            .select("id, date, merchant, amount, category, receipt_path, month, notes")
+            .not_.is_("receipt_path", "null")
+            .order("date", desc=True)
+            .execute()
+        )
+        return resp.data or []
+    except Exception as exc:
+        logger.warning(f"Could not list receipts from spend_entries: {exc}")
+        return []
 
 
 @api_router.get("/dashboard", response_model=DashboardSummary)

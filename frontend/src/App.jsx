@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import CategoryBarChart from './components/CategoryBarChart';
 import MonthlyLineChart from './components/MonthlyLineChart';
 import ReceiptResultView from './components/ReceiptResultView';
+import ReceiptViewerModal from './components/ReceiptViewerModal';
 import { compressImageForUpload } from './utils/imageCompressor';
 import { getTranslator, getCategoryOptions, CATEGORY_VALUES_EN } from './i18n';
 
@@ -98,6 +99,8 @@ function App() {
   const [receiptPrompt, setReceiptPrompt] = useState(DEFAULT_RECEIPT_PROMPT);
   const [analyzingReceipt, setAnalyzingReceipt] = useState(false);
   const [receiptResult, setReceiptResult] = useState(null);
+  const [viewingReceipt, setViewingReceipt] = useState(null);
+  const [filterReceiptsOnly, setFilterReceiptsOnly] = useState(false);
   const [editingSpendId, setEditingSpendId] = useState(null);
   const [editingRecurringId, setEditingRecurringId] = useState(null);
 
@@ -450,6 +453,9 @@ function App() {
     if (filterTransactionsByChart && chartTimeframe !== 'all' && chartData.rangeStart && chartData.rangeEnd) {
       rows = rows.filter((item) => item.date >= chartData.rangeStart && item.date <= chartData.rangeEnd);
     }
+    if (filterReceiptsOnly) {
+      rows = rows.filter((item) => Boolean(item.receipt_path));
+    }
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase().trim();
       rows = rows.filter((item) =>
@@ -459,7 +465,7 @@ function App() {
       );
     }
     return rows;
-  }, [spendRows, filterTransactionsByChart, chartTimeframe, chartData, searchQuery]);
+  }, [spendRows, filterTransactionsByChart, filterReceiptsOnly, chartTimeframe, chartData, searchQuery]);
 
   const filteredSpendTotal = filteredSpendRows.reduce((sum, item) => sum + Number(item.amount || 0), 0);
 
@@ -628,7 +634,12 @@ function App() {
               </button>
               {analyzingReceipt && <div className="message ai-status">{t('processingAI')}</div>}
             </div>
-            {receiptResult && <ReceiptResultView result={receiptResult} />}
+            {receiptResult && (
+              <ReceiptResultView
+                result={receiptResult}
+                onViewReceipt={(receipt) => setViewingReceipt(receipt)}
+              />
+            )}
           </div>
         </CollapsibleSection>
       </section>
@@ -755,6 +766,14 @@ function App() {
               <button type="button" className={`ghost pill-btn ${filterTransactionsByChart ? 'active' : ''}`} onClick={() => setFilterTransactionsByChart(!filterTransactionsByChart)}>
                 {filterTransactionsByChart ? t('filteredTo', { timeframe: t(chartTimeframe === 'all' ? 'allTime' : chartTimeframe) }) : t('showingAllTime')}
               </button>
+              <button
+                type="button"
+                className={`ghost pill-btn ${filterReceiptsOnly ? 'active' : ''}`}
+                onClick={() => setFilterReceiptsOnly(!filterReceiptsOnly)}
+                title="Filter entries with receipt image"
+              >
+                🧾 {t('withReceipts')} ({spendRows.filter((r) => Boolean(r.receipt_path)).length})
+              </button>
             </div>
           </div>
         </div>
@@ -782,6 +801,16 @@ function App() {
                       <strong className="merchant-name">{item.merchant || t('unknownMerchant')}</strong>
                       <span className="category-pill">{displayCategory(item.category)}</span>
                       {item.source === 'receipt_ai' && <span className="ai-pill" title="Imported by Gemini AI">{t('ai')}</span>}
+                      {item.receipt_path && (
+                        <button
+                          type="button"
+                          className="receipt-pill"
+                          title={t('viewReceipt')}
+                          onClick={() => setViewingReceipt(item)}
+                        >
+                          🧾 {t('viewReceipt')}
+                        </button>
+                      )}
                     </div>
                     <div className="transaction-line2">
                       <span className="transaction-date">{item.date}</span>
@@ -793,6 +822,16 @@ function App() {
                       ${Number(item.amount).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     </strong>
                     <div className="actions">
+                      {item.receipt_path && (
+                        <button
+                          type="button"
+                          className="ghost sm-btn receipt-action-btn"
+                          onClick={() => setViewingReceipt(item)}
+                          title={t('viewReceipt')}
+                        >
+                          🧾 {t('viewReceipt')}
+                        </button>
+                      )}
                       <button className="ghost sm-btn" onClick={() => editSpend(item)}>{t('edit')}</button>
                       <button className="ghost sm-btn danger-hover" onClick={() => deleteSpend(item.id)}>{t('delete')}</button>
                     </div>
@@ -931,6 +970,14 @@ function App() {
             </div>
           </div>
         </div>
+      )}
+      {/* Receipt Viewer Modal */}
+      {viewingReceipt && (
+        <ReceiptViewerModal
+          receipt={viewingReceipt}
+          onClose={() => setViewingReceipt(null)}
+          token={token}
+        />
       )}
     </div>
   );

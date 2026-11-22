@@ -27,10 +27,14 @@ class SpendEntryInput(BaseModel):
     notes: Optional[str] = None
     source: str = "manual"
     month: Optional[str] = None
+    receipt_path: Optional[str] = None
+    receipt_url: Optional[str] = None
 
 
 class SpendEntryResponse(SpendEntryInput):
     id: int
+    receipt_path: Optional[str] = None
+    receipt_url: Optional[str] = None
 
 
 class RecurringExpenseInput(BaseModel):
@@ -65,6 +69,8 @@ class ReceiptAnalysisResponse(BaseModel):
     notes: str
     raw_text: str
     imported_rows: int = 0
+    receipt_path: Optional[str] = None
+    receipt_url: Optional[str] = None
 
 
 class DashboardSummary(BaseModel):

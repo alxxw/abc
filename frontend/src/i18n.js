@@ -124,6 +124,10 @@ const translations = {
     receiptAnalyzed: 'Receipt analyzed successfully',
     receiptImported: 'Receipt analyzed and {count} spend rows imported',
     imageTooLarge: 'Image exceeds server payload limits (4.5MB). Please upload a smaller photo.',
+    viewReceipt: 'View Receipt',
+    receiptAttached: 'Receipt Attached',
+    withReceipts: 'With Receipts',
+    allSpend: 'All Transactions',
 
     // Recurring
     recurringExpenses: 'Recurring Expenses',
@@ -296,6 +300,10 @@ const translations = {
     receiptAnalyzed: '收据分析完成',
     receiptImported: '收据已分析并导入了{count}条支出记录',
     imageTooLarge: '图片超过服务器上传限制（4.5MB）。请上传较小的照片。',
+    viewReceipt: '查看收据',
+    receiptAttached: '附有收据',
+    withReceipts: '仅含收据',
+    allSpend: '全部记录',
 
     // Recurring
     recurringExpenses: '定期支出',
