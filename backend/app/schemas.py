@@ -78,3 +78,12 @@ class DashboardSummary(BaseModel):
     by_category: dict[str, float]
     by_month: dict[str, float]
     recurring_total: float
+    active_recurring_count: int = 0
+    timeframe: str = "all"
+    anchor_date: Optional[str] = None
+    range_start: Optional[str] = None
+    range_end: Optional[str] = None
+    period_total: float = 0.0
+    period_by_category: dict[str, float] = {}
+    trend_map: dict[str, float] = {}
+    trend_unit: str = "month"

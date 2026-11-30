@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import CategoryBarChart from './components/CategoryBarChart';
 import MonthlyLineChart from './components/MonthlyLineChart';
 import ReceiptResultView from './components/ReceiptResultView';
 import ReceiptViewerModal from './components/ReceiptViewerModal';
 import { compressImageForUpload } from './utils/imageCompressor';
-import { getTranslator, getCategoryOptions, CATEGORY_VALUES_EN } from './i18n';
+import { getTranslator, getCategoryOptions } from './i18n';
 
 const apiUrl = (path) => `/api${path}`;
 
@@ -31,7 +31,20 @@ const addDays = (value, days) => {
   return date;
 };
 
-const formatDateInput = (value) => safeDate(value).toISOString().slice(0, 10);
+const formatDateInput = (value) => {
+  const d = safeDate(value);
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+};
+
+const formatMonthInput = (value) => {
+  const d = safeDate(value);
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  return `${year}-${month}`;
+};
 
 const DEFAULT_RECEIPT_PROMPT = `Analyze this receipt with high precision.
 Extract:
@@ -62,10 +75,13 @@ function CollapsibleSection({ title, icon, defaultOpen = false, children, badge,
 function App() {
   const [token, setToken] = useState(localStorage.getItem('budget-token') || '');
   const [login, setLogin] = useState({ username: '', password: '' });
+  const [loginModalOpen, setLoginModalOpen] = useState(false);
+  const [loginError, setLoginError] = useState('');
+  const [loggingIn, setLoggingIn] = useState(false);
   const [dashboard, setDashboard] = useState(null);
   const [spendRows, setSpendRows] = useState([]);
+  const [spendLoaded, setSpendLoaded] = useState(false);
   const [recurring, setRecurring] = useState([]);
-  const [loading, setLoading] = useState(false);
   const [status, setStatus] = useState('');
   const [chartTimeframe, setChartTimeframe] = useState('week');
   const [anchorDate, setAnchorDate] = useState(formatDateInput(new Date()));
@@ -78,7 +94,7 @@ function App() {
   const [showApiKeyText, setShowApiKeyText] = useState(false);
   const [lang, setLang] = useState(localStorage.getItem('budget-lang') || 'en');
   const [form, setForm] = useState({
-    date: new Date().toISOString().slice(0, 10),
+    date: formatDateInput(new Date()),
     amount: '',
     category: 'Groceries',
     merchant: '',
@@ -90,7 +106,7 @@ function App() {
     category: 'Utilities',
     amount: '',
     frequency: 'monthly',
-    next_due_date: new Date().toISOString().slice(0, 10),
+    next_due_date: formatDateInput(new Date()),
     is_active: true,
     notes: '',
   });
@@ -103,6 +119,7 @@ function App() {
   const [filterReceiptsOnly, setFilterReceiptsOnly] = useState(false);
   const [editingSpendId, setEditingSpendId] = useState(null);
   const [editingRecurringId, setEditingRecurringId] = useState(null);
+  const dashboardReqIdRef = useRef(0);
 
   const t = useMemo(() => getTranslator(lang), [lang]);
   const categoryOptions = useMemo(() => getCategoryOptions(lang), [lang]);
@@ -114,7 +131,7 @@ function App() {
 
   const resetSpendForm = () => {
     setForm({
-      date: new Date().toISOString().slice(0, 10),
+      date: formatDateInput(new Date()),
       amount: '',
       category: 'Groceries',
       merchant: '',
@@ -130,7 +147,7 @@ function App() {
       category: 'Utilities',
       amount: '',
       frequency: 'monthly',
-      next_due_date: new Date().toISOString().slice(0, 10),
+      next_due_date: formatDateInput(new Date()),
       is_active: true,
       notes: '',
     });
@@ -142,21 +159,38 @@ function App() {
     'Content-Type': 'application/json',
   }), [token]);
 
-  const loadDashboard = async () => {
-    if (!token) return;
-    setLoading(true);
+  const clearAuthSession = (statusMsg = '') => {
+    localStorage.removeItem('budget-token');
+    setToken('');
+    setSpendLoaded(false);
+    setSpendRows([]);
+    setRecurring([]);
+    setApiKeyStatus({ has_gemini_api_key: false, gemini_api_key_masked: '' });
+    setApiKeyModalOpen(false);
+    setReceiptResult(null);
+    setViewingReceipt(null);
+    setSearchQuery('');
+    setFilterReceiptsOnly(false);
+    resetSpendForm();
+    resetRecurringForm();
+    if (statusMsg) setStatus(statusMsg);
+  };
+
+  const loadDashboard = async (tf = chartTimeframe, anchor = anchorDate) => {
+    const reqId = ++dashboardReqIdRef.current;
     try {
-      const res = await fetch(apiUrl('/dashboard'), {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (res.status === 401) { logout(); return; }
+      const params = new URLSearchParams({ timeframe: tf });
+      if (anchor) params.set('anchor_date', anchor);
+      const res = await fetch(apiUrl(`/dashboard?${params.toString()}`));
       if (!res.ok) throw new Error('Unable to load dashboard');
       const data = await res.json();
-      setDashboard(data);
+      if (reqId === dashboardReqIdRef.current) {
+        setDashboard(data);
+      }
     } catch (err) {
-      setStatus(err.message);
-    } finally {
-      setLoading(false);
+      if (reqId === dashboardReqIdRef.current) {
+        setStatus(err.message);
+      }
     }
   };
 
@@ -167,8 +201,11 @@ function App() {
         fetch(apiUrl('/spend'), { headers: { Authorization: `Bearer ${token}` } }),
         fetch(apiUrl('/recurring'), { headers: { Authorization: `Bearer ${token}` } }),
       ]);
-      if (spendRes.status === 401 || recurringRes.status === 401) { logout(); return; }
-      if (spendRes.ok) setSpendRows(await spendRes.json());
+      if (spendRes.status === 401 || recurringRes.status === 401) { clearAuthSession(); return; }
+      if (spendRes.ok) {
+        setSpendRows(await spendRes.json());
+        setSpendLoaded(true);
+      }
       if (recurringRes.ok) setRecurring(await recurringRes.json());
     } catch (err) {
       setStatus(err.message);
@@ -181,6 +218,7 @@ function App() {
       const res = await fetch(apiUrl('/settings'), {
         headers: { Authorization: `Bearer ${token}` },
       });
+      if (res.status === 401) { clearAuthSession(); return; }
       if (res.ok) {
         const data = await res.json();
         setApiKeyStatus(data);
@@ -190,6 +228,7 @@ function App() {
 
   const saveApiKey = async (e) => {
     if (e) e.preventDefault();
+    if (!token) return;
     setSavingApiKey(true);
     try {
       const cleanKey = apiKeyInput.trim();
@@ -199,6 +238,7 @@ function App() {
         headers: authHeaders,
         body: JSON.stringify({ gemini_api_key: cleanKey }),
       });
+      if (res.status === 401) { clearAuthSession(); return; }
       if (!res.ok) throw new Error(t('failedSaveKey'));
       const data = await res.json();
       setApiKeyStatus({
@@ -216,15 +256,36 @@ function App() {
   };
 
   useEffect(() => {
+    loadDashboard(chartTimeframe, anchorDate);
+  }, [token, chartTimeframe, anchorDate]);
+
+  useEffect(() => {
     if (token) {
-      loadDashboard();
       loadAll();
       loadSettings();
+    } else {
+      setSpendLoaded(false);
+      setSpendRows([]);
+      setRecurring([]);
+      setApiKeyStatus({ has_gemini_api_key: false, gemini_api_key_masked: '' });
     }
   }, [token]);
 
+  useEffect(() => {
+    if (!loginModalOpen && !apiKeyModalOpen) return;
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        setLoginModalOpen(false);
+        setApiKeyModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [loginModalOpen, apiKeyModalOpen]);
+
   const loginUser = async () => {
-    setLoading(true);
+    setLoggingIn(true);
+    setLoginError('');
     try {
       const res = await fetch(apiUrl('/auth/login'), {
         method: 'POST',
@@ -238,37 +299,44 @@ function App() {
       const data = await res.json();
       setToken(data.access_token);
       localStorage.setItem('budget-token', data.access_token);
+      setLogin({ username: '', password: '' });
+      setLoginModalOpen(false);
       setStatus(t('loggedIn'));
     } catch (err) {
-      setStatus(err.message);
+      setLoginError(err.message);
     } finally {
-      setLoading(false);
+      setLoggingIn(false);
     }
   };
 
   const addSpend = async (e) => {
     e.preventDefault();
+    if (!token) return;
     try {
       const payload = { ...form, amount: Number(form.amount) };
       const method = editingSpendId ? 'PUT' : 'POST';
       const url = editingSpendId ? apiUrl(`/spend/${editingSpendId}`) : apiUrl('/spend');
       const res = await fetch(url, { method, headers: authHeaders, body: JSON.stringify(payload) });
+      if (res.status === 401) { clearAuthSession(); return; }
       if (!res.ok) {
         const errData = await res.json().catch(() => ({}));
         throw new Error(errData.detail || (editingSpendId ? t('updateSpend') : t('saveSpend')));
       }
+      const wasEditing = Boolean(editingSpendId);
       resetSpendForm();
       await loadDashboard();
       await loadAll();
-      setStatus(editingSpendId ? t('spendUpdated') : t('spendAdded'));
+      setStatus(wasEditing ? t('spendUpdated') : t('spendAdded'));
     } catch (err) {
       setStatus(err.message);
     }
   };
 
   const deleteSpend = async (id) => {
+    if (!token) return;
     try {
       const res = await fetch(apiUrl(`/spend/${id}`), { method: 'DELETE', headers: authHeaders });
+      if (res.status === 401) { clearAuthSession(); return; }
       if (!res.ok) {
         const errData = await res.json().catch(() => ({}));
         throw new Error(errData.detail || 'Unable to delete spend');
@@ -283,9 +351,10 @@ function App() {
   };
 
   const editSpend = (item) => {
+    if (!token) return;
     setEditingSpendId(item.id);
     setForm({
-      date: item.date || new Date().toISOString().slice(0, 10),
+      date: item.date || formatDateInput(new Date()),
       amount: String(item.amount),
       category: item.category || 'Groceries',
       merchant: item.merchant || '',
@@ -296,31 +365,38 @@ function App() {
 
   const saveRecurring = async (e) => {
     e.preventDefault();
+    if (!token) return;
     try {
       const payload = { ...recurringForm, amount: Number(recurringForm.amount) };
       const method = editingRecurringId ? 'PUT' : 'POST';
       const url = editingRecurringId ? apiUrl(`/recurring/${editingRecurringId}`) : apiUrl('/recurring');
       const res = await fetch(url, { method, headers: authHeaders, body: JSON.stringify(payload) });
+      if (res.status === 401) { clearAuthSession(); return; }
       if (!res.ok) {
         const errData = await res.json().catch(() => ({}));
         throw new Error(errData.detail || (editingRecurringId ? t('recurringUpdated') : t('recurringCreated')));
       }
+      const wasEditing = Boolean(editingRecurringId);
       resetRecurringForm();
+      await loadDashboard();
       await loadAll();
-      setStatus(editingRecurringId ? t('recurringUpdated') : t('recurringCreated'));
+      setStatus(wasEditing ? t('recurringUpdated') : t('recurringCreated'));
     } catch (err) {
       setStatus(err.message);
     }
   };
 
   const deleteRecurring = async (id) => {
+    if (!token) return;
     try {
       const res = await fetch(apiUrl(`/recurring/${id}`), { method: 'DELETE', headers: authHeaders });
+      if (res.status === 401) { clearAuthSession(); return; }
       if (!res.ok) {
         const errData = await res.json().catch(() => ({}));
         throw new Error(errData.detail || 'Unable to delete recurring expense');
       }
       if (editingRecurringId === id) resetRecurringForm();
+      await loadDashboard();
       await loadAll();
       setStatus(t('recurringDeleted'));
     } catch (err) {
@@ -329,19 +405,21 @@ function App() {
   };
 
   const editRecurring = (item) => {
+    if (!token) return;
     setEditingRecurringId(item.id);
     setRecurringForm({
       name: item.name || '',
       category: item.category || 'Utilities',
       amount: String(item.amount),
       frequency: item.frequency || 'monthly',
-      next_due_date: item.next_due_date || new Date().toISOString().slice(0, 10),
+      next_due_date: item.next_due_date || formatDateInput(new Date()),
       is_active: item.is_active ?? true,
       notes: item.notes || '',
     });
   };
 
   const analyzeReceipt = async () => {
+    if (!token) return;
     if (!receiptFile) { setStatus(t('chooseImage')); return; }
     setAnalyzingReceipt(true);
     setStatus(t('optimizing'));
@@ -357,6 +435,7 @@ function App() {
       const headers = { Authorization: `Bearer ${token}` };
       if (customKey) headers['X-Gemini-API-Key'] = customKey;
       const res = await fetch(apiUrl('/receipt/analyze'), { method: 'POST', headers, body: formData });
+      if (res.status === 401) { clearAuthSession(); return; }
       const text = await res.text();
       if (res.status === 413 || text.includes('FUNCTION_PAYLOAD_TOO_LARGE')) {
         throw new Error(t('imageTooLarge'));
@@ -399,54 +478,76 @@ function App() {
 
   const chartData = useMemo(() => {
     const anchor = safeDate(anchorDate);
+    const locale = lang === 'zh' ? 'zh-CN' : undefined;
     let rangeStart = null, rangeEnd = null, periodLabel = '', trendUnit = 'day';
-    const trendMap = {};
+    const emptyTrendMap = {};
 
     if (chartTimeframe === 'day') {
       trendUnit = 'day';
       rangeStart = formatDateInput(anchor);
       rangeEnd = rangeStart;
-      periodLabel = anchor.toLocaleDateString(lang === 'zh' ? 'zh-CN' : undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
-      for (let i = 6; i >= 0; i--) { const d = addDays(anchor, -i); trendMap[formatDateInput(d)] = 0; }
+      periodLabel = anchor.toLocaleDateString(locale, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+      for (let i = 6; i >= 0; i--) { const d = addDays(anchor, -i); emptyTrendMap[formatDateInput(d)] = 0; }
     } else if (chartTimeframe === 'week') {
       trendUnit = 'day';
       const wStart = startOfWeek(anchorDate);
       const wEnd = addDays(wStart, 6);
       rangeStart = formatDateInput(wStart);
       rangeEnd = formatDateInput(wEnd);
-      const locale = lang === 'zh' ? 'zh-CN' : undefined;
       periodLabel = `${wStart.toLocaleDateString(locale, { month: 'short', day: 'numeric' })} – ${wEnd.toLocaleDateString(locale, { month: 'short', day: 'numeric', year: 'numeric' })}`;
-      for (let i = 0; i < 7; i++) { const d = addDays(wStart, i); trendMap[formatDateInput(d)] = 0; }
+      for (let i = 0; i < 7; i++) { const d = addDays(wStart, i); emptyTrendMap[formatDateInput(d)] = 0; }
     } else if (chartTimeframe === 'month') {
       trendUnit = 'month';
       const y = anchor.getFullYear(), m = anchor.getMonth();
       const mStart = new Date(y, m, 1), mEnd = new Date(y, m + 1, 0);
       rangeStart = formatDateInput(mStart);
       rangeEnd = formatDateInput(mEnd);
-      periodLabel = anchor.toLocaleDateString(lang === 'zh' ? 'zh-CN' : undefined, { month: 'long', year: 'numeric' });
-      for (let i = 5; i >= 0; i--) { const d = new Date(y, m - i, 1); trendMap[d.toISOString().slice(0, 7)] = 0; }
+      periodLabel = anchor.toLocaleDateString(locale, { month: 'long', year: 'numeric' });
+      for (let i = 5; i >= 0; i--) { const d = new Date(y, m - i, 1); emptyTrendMap[formatMonthInput(d)] = 0; }
     } else {
       trendUnit = 'month';
       periodLabel = t('allTime');
     }
 
-    const categoryTotals = {};
-    let periodTotal = 0;
-    for (const row of spendRows) {
-      const rowDate = row.date || '', amount = Number(row.amount) || 0, cat = row.category || 'Other', rowMonth = rowDate.slice(0, 7);
-      const inRange = chartTimeframe === 'all' || (rangeStart && rangeEnd && rowDate >= rangeStart && rowDate <= rangeEnd);
-      if (inRange) { categoryTotals[cat] = (categoryTotals[cat] || 0) + amount; periodTotal += amount; }
-      if (chartTimeframe === 'day' || chartTimeframe === 'week') { if (rowDate in trendMap) trendMap[rowDate] = (trendMap[rowDate] || 0) + amount; }
-      else if (chartTimeframe === 'month') { if (rowMonth in trendMap) trendMap[rowMonth] = (trendMap[rowMonth] || 0) + amount; }
-      else if (chartTimeframe === 'all') { if (rowMonth) trendMap[rowMonth] = (trendMap[rowMonth] || 0) + amount; }
-    }
-    if (chartTimeframe === 'all' && dashboard?.by_month) {
-      for (const [mKey, amt] of Object.entries(dashboard.by_month)) {
-        trendMap[mKey] = Math.max(trendMap[mKey] || 0, Number(amt) || 0);
+    if (token && spendLoaded) {
+      const categoryTotals = {};
+      const trendMap = { ...emptyTrendMap };
+      let periodTotal = 0;
+      for (const row of spendRows) {
+        const rowDate = row.date || '', amount = Number(row.amount) || 0, cat = row.category || 'Other', rowMonth = rowDate.slice(0, 7);
+        const inRange = chartTimeframe === 'all' || (rangeStart && rangeEnd && rowDate >= rangeStart && rowDate <= rangeEnd);
+        if (inRange) { categoryTotals[cat] = (categoryTotals[cat] || 0) + amount; periodTotal += amount; }
+        if (chartTimeframe === 'day' || chartTimeframe === 'week') { if (rowDate in trendMap) trendMap[rowDate] = (trendMap[rowDate] || 0) + amount; }
+        else if (chartTimeframe === 'month') { if (rowMonth in trendMap) trendMap[rowMonth] = (trendMap[rowMonth] || 0) + amount; }
+        else if (chartTimeframe === 'all') { if (rowMonth) trendMap[rowMonth] = (trendMap[rowMonth] || 0) + amount; }
       }
+      if (chartTimeframe === 'all' && dashboard?.by_month) {
+        for (const [mKey, amt] of Object.entries(dashboard.by_month)) {
+          if (mKey && mKey !== 'unknown') {
+            trendMap[mKey] = Math.max(trendMap[mKey] || 0, Number(amt) || 0);
+          }
+        }
+      }
+      return { categoryTotals, trendMap, periodLabel, periodTotal, trendUnit, rangeStart, rangeEnd };
     }
+
+    const matchesPeriod =
+      dashboard &&
+      dashboard.timeframe === chartTimeframe &&
+      (chartTimeframe === 'all' || dashboard.anchor_date === anchorDate);
+
+    const categoryTotals = matchesPeriod
+      ? (dashboard.period_by_category || {})
+      : (chartTimeframe === 'all' ? (dashboard?.by_category || {}) : {});
+    const periodTotal = matchesPeriod
+      ? Number(dashboard.period_total || 0)
+      : (chartTimeframe === 'all' ? Number(dashboard?.total_spend || 0) : 0);
+    const trendMap = matchesPeriod
+      ? (Object.keys(dashboard.trend_map || {}).length > 0 ? dashboard.trend_map : emptyTrendMap)
+      : (chartTimeframe === 'all' ? (dashboard?.by_month || {}) : emptyTrendMap);
+
     return { categoryTotals, trendMap, periodLabel, periodTotal, trendUnit, rangeStart, rangeEnd };
-  }, [spendRows, dashboard, chartTimeframe, anchorDate, lang]);
+  }, [token, spendLoaded, spendRows, dashboard, chartTimeframe, anchorDate, lang]);
 
   const filteredSpendRows = useMemo(() => {
     let rows = spendRows;
@@ -476,48 +577,14 @@ function App() {
   };
 
   const logout = () => {
-    localStorage.removeItem('budget-token');
-    setToken('');
-    setDashboard(null);
-    setSpendRows([]);
-    setRecurring([]);
+    clearAuthSession(t('signedOut'));
   };
 
-  if (!token) {
-    return (
-      <div className="page auth-page">
-        <form className="panel login-panel" onSubmit={(e) => { e.preventDefault(); loginUser(); }}>
-          <div className="login-header">
-            <div className="login-logo">💰</div>
-            <h1>{t('loginTitle')}</h1>
-            <p className="login-subtitle">{t('loginSubtitle')}</p>
-          </div>
-          <div className="login-inputs">
-            <label className="input-group">
-              <span className="input-label">{t('username')}</span>
-              <input placeholder={t('accountName')} value={login.username} onChange={(e) => setLogin({ ...login, username: e.target.value })} required />
-            </label>
-            <label className="input-group">
-              <span className="input-label">{t('password')}</span>
-              <input type="password" placeholder={t('accessKey')} value={login.password} onChange={(e) => setLogin({ ...login, password: e.target.value })} required />
-            </label>
-          </div>
-          <button type="submit" className="primary-btn" disabled={loading}>
-            {loading ? t('signingIn') : t('signIn')}
-          </button>
-          <div className="lang-switcher-login">
-            <select value={lang} onChange={(e) => switchLang(e.target.value)} className="lang-select">
-              <option value="en">English</option>
-              <option value="zh">中文</option>
-            </select>
-          </div>
-          {status && <div className="message">{status}</div>}
-        </form>
-      </div>
-    );
-  }
-
   const categoryMap = dashboard?.by_category || {};
+  const activeSubscriptionsCount =
+    token && spendLoaded
+      ? recurring.filter((r) => r.is_active).length
+      : (dashboard?.active_recurring_count ?? 0);
 
   return (
     <div className="page app-shell">
@@ -530,28 +597,50 @@ function App() {
           </div>
         </div>
         <div className="topbar-actions">
+          {!token && (
+            <span className="readonly-badge" title={t('restrictedDesc')}>
+              🔒 {t('readOnlyMode')}
+            </span>
+          )}
           <select value={lang} onChange={(e) => switchLang(e.target.value)} className="lang-select" title={t('language')}>
             <option value="en">EN</option>
             <option value="zh">中文</option>
           </select>
-          <button
-            type="button"
-            className={`api-key-btn ${apiKeyStatus.has_gemini_api_key ? 'configured' : 'missing'}`}
-            onClick={() => setApiKeyModalOpen(true)}
-            title={t('geminiApiKey')}
-          >
-            <span className="api-key-dot" />
-            <span>🔑 {apiKeyStatus.has_gemini_api_key ? (apiKeyStatus.gemini_api_key_masked || 'Active') : t('addApiKey')}</span>
-          </button>
-          <button className="ghost logout-btn" onClick={logout}>
-            <span>{t('signOut')}</span>
-          </button>
+          {token ? (
+            <>
+              <button
+                type="button"
+                className={`api-key-btn ${apiKeyStatus.has_gemini_api_key ? 'configured' : 'missing'}`}
+                onClick={() => setApiKeyModalOpen(true)}
+                title={t('geminiApiKey')}
+              >
+                <span className="api-key-dot" />
+                <span>🔑 {apiKeyStatus.has_gemini_api_key ? (apiKeyStatus.gemini_api_key_masked || 'Active') : t('addApiKey')}</span>
+              </button>
+              <button className="ghost logout-btn" onClick={logout}>
+                <span>{t('signOut')}</span>
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              className="signin-btn"
+              onClick={() => {
+                setLoginError('');
+                setLoginModalOpen(true);
+              }}
+            >
+              <span>{t('signIn')}</span>
+            </button>
+          )}
         </div>
       </header>
 
       {status && <div className="message">{status}</div>}
 
-      {/* Collapsible: Add Spend Row */}
+      {/* Collapsible: Add Spend Row (authenticated users only) */}
+      {token && (
+      <>
       <section className="collapsible-wrapper">
         <CollapsibleSection
           title={editingSpendId ? t('editSpendRow') : t('addSpendRow')}
@@ -643,6 +732,8 @@ function App() {
           </div>
         </CollapsibleSection>
       </section>
+      </>
+      )}
 
       {/* Stats Cards */}
       <section className="grid stats-grid">
@@ -660,7 +751,7 @@ function App() {
             <span className="card-icon">🔄</span>
           </div>
           <strong>${Number(dashboard?.recurring_total || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
-          <span className="card-footnote">{t('activeSubscriptions', { count: recurring.filter(r => r.is_active).length })}</span>
+          <span className="card-footnote">{t('activeSubscriptions', { count: activeSubscriptionsCount })}</span>
         </div>
         <div className="card">
           <div className="card-top">
@@ -747,6 +838,9 @@ function App() {
         </div>
       </section>
 
+      {/* Transactions & Recurring Management (authenticated users only) */}
+      {token ? (
+      <>
       {/* Transactions Explorer */}
       <section className="panel filter-panel">
         <div className="filter-controls-header">
@@ -930,8 +1024,8 @@ function App() {
         </CollapsibleSection>
       </section>
 
-      {/* API Key Modal */}
-      {apiKeyModalOpen && (
+      {/* API Key Modal (authenticated users only) */}
+      {token && apiKeyModalOpen && (
         <div className="modal-backdrop" onClick={() => setApiKeyModalOpen(false)}>
           <div className="modal-dialog" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
@@ -971,13 +1065,85 @@ function App() {
           </div>
         </div>
       )}
-      {/* Receipt Viewer Modal */}
-      {viewingReceipt && (
+      {/* Receipt Viewer Modal (authenticated users only) */}
+      {token && viewingReceipt && (
         <ReceiptViewerModal
           receipt={viewingReceipt}
           onClose={() => setViewingReceipt(null)}
           token={token}
         />
+      )}
+      </>
+      ) : (
+        <section className="panel readonly-notice-panel">
+          <div className="readonly-notice-content">
+            <span className="readonly-notice-icon">🔒</span>
+            <div>
+              <h2>{t('restrictedTitle')}</h2>
+              <p className="panel-subtitle">{t('restrictedDesc')}</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="signin-btn"
+            onClick={() => {
+              setLoginError('');
+              setLoginModalOpen(true);
+            }}
+          >
+            {t('signInToManage')}
+          </button>
+        </section>
+      )}
+
+      {/* Sign In Modal */}
+      {!token && loginModalOpen && (
+        <div className="modal-backdrop" onClick={() => setLoginModalOpen(false)}>
+          <div className="modal-dialog login-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3>💰 {t('loginTitle')}</h3>
+              <button type="button" className="modal-close" onClick={() => setLoginModalOpen(false)}>×</button>
+            </div>
+            <form
+              className="modal-body"
+              onSubmit={(e) => {
+                e.preventDefault();
+                loginUser();
+              }}
+            >
+              <p>{t('loginSubtitle')}</p>
+              <div className="login-inputs">
+                <label className="input-group">
+                  <span className="input-label">{t('username')}</span>
+                  <input
+                    placeholder={t('accountName')}
+                    value={login.username}
+                    onChange={(e) => setLogin({ ...login, username: e.target.value })}
+                    autoFocus
+                    required
+                  />
+                </label>
+                <label className="input-group">
+                  <span className="input-label">{t('password')}</span>
+                  <input
+                    type="password"
+                    placeholder={t('accessKey')}
+                    value={login.password}
+                    onChange={(e) => setLogin({ ...login, password: e.target.value })}
+                    required
+                  />
+                </label>
+              </div>
+              {loginError && <div className="login-error-banner">{loginError}</div>}
+              <div className="modal-actions">
+                <button type="button" className="ghost" onClick={() => setLoginModalOpen(false)}>{t('cancel')}</button>
+                <button type="submit" className="primary-btn modal-submit-btn" disabled={loggingIn}>
+                  {loggingIn ? t('signingIn') : t('signIn')}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
     </div>
   );

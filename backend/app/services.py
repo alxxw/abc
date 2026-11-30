@@ -1,8 +1,9 @@
+import calendar
 import json
 import logging
 import re
 import uuid
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 
 import google.generativeai as genai
@@ -579,22 +580,111 @@ def sum_spend_by_category(month: str | None = None) -> dict[str, float]:
     return totals
 
 
-def get_dashboard_summary() -> dict[str, Any]:
+def _resolve_dashboard_window(
+    timeframe: str, anchor: date
+) -> tuple[date | None, date | None, dict[str, float], str]:
+    trend_map: dict[str, float] = {}
+    if timeframe == "day":
+        for offset in range(6, -1, -1):
+            trend_map[(anchor - timedelta(days=offset)).isoformat()] = 0.0
+        return anchor, anchor, trend_map, "day"
+
+    if timeframe == "week":
+        week_start = anchor - timedelta(days=anchor.weekday())
+        week_end = week_start + timedelta(days=6)
+        for offset in range(7):
+            trend_map[(week_start + timedelta(days=offset)).isoformat()] = 0.0
+        return week_start, week_end, trend_map, "day"
+
+    if timeframe == "month":
+        month_start = anchor.replace(day=1)
+        last_day = calendar.monthrange(anchor.year, anchor.month)[1]
+        month_end = anchor.replace(day=last_day)
+        total_months = anchor.year * 12 + (anchor.month - 1)
+        for offset in range(5, -1, -1):
+            year_val, month_zero = divmod(total_months - offset, 12)
+            trend_map[f"{year_val:04d}-{month_zero + 1:02d}"] = 0.0
+        return month_start, month_end, trend_map, "month"
+
+    return None, None, trend_map, "month"
+
+
+def get_dashboard_summary(
+    timeframe: str = "all",
+    anchor_date: date | None = None,
+) -> dict[str, Any]:
     client = get_supabase_client()
-    spend_rows = client.table("spend_entries").select("amount").execute().data or []
-    total_spend = sum(float(row.get("amount") or 0.0) for row in spend_rows)
-    by_category = sum_spend_by_category()
-    monthly_totals: dict[str, float] = {}
-    for row in client.table("spend_entries").select("month, amount").execute().data or []:
-        m = row.get("month") or "unknown"
-        monthly_totals[m] = round(monthly_totals.get(m, 0.0) + float(row.get("amount") or 0.0), 2)
-    recurring_rows = client.table("recurring_expenses").select("amount").execute().data or []
+    tf = timeframe if timeframe in ("day", "week", "month", "all") else "all"
+    anchor = anchor_date or datetime.utcnow().date()
+    range_start_dt, range_end_dt, trend_map, trend_unit = _resolve_dashboard_window(tf, anchor)
+    range_start_str = range_start_dt.isoformat() if range_start_dt else None
+    range_end_str = range_end_dt.isoformat() if range_end_dt else None
+
+    spend_rows = (
+        client.table("spend_entries")
+        .select("date, amount, category, month")
+        .execute()
+        .data
+        or []
+    )
+
+    total_spend = 0.0
+    by_category: dict[str, float] = {}
+    by_month: dict[str, float] = {}
+    period_total = 0.0
+    period_by_category: dict[str, float] = {}
+
+    for row in spend_rows:
+        amount = float(row.get("amount") or 0.0)
+        cat = row.get("category") or "Uncategorized"
+        row_date_raw = row.get("date")
+        row_date = str(row_date_raw)[:10] if row_date_raw else ""
+        row_month = row.get("month") or (row_date[:7] if len(row_date) >= 7 else "unknown")
+
+        total_spend += amount
+        by_category[cat] = round(by_category.get(cat, 0.0) + amount, 2)
+        by_month[row_month] = round(by_month.get(row_month, 0.0) + amount, 2)
+
+        in_range = (
+            tf == "all"
+            or (range_start_str and range_end_str and range_start_str <= row_date <= range_end_str)
+        )
+        if in_range:
+            period_total += amount
+            period_by_category[cat] = round(period_by_category.get(cat, 0.0) + amount, 2)
+
+        if tf in ("day", "week"):
+            if row_date in trend_map:
+                trend_map[row_date] = round(trend_map[row_date] + amount, 2)
+        elif tf == "month":
+            if row_month in trend_map:
+                trend_map[row_month] = round(trend_map[row_month] + amount, 2)
+        elif tf == "all" and row_month and row_month != "unknown":
+            trend_map[row_month] = round(trend_map.get(row_month, 0.0) + amount, 2)
+
+    recurring_rows = (
+        client.table("recurring_expenses").select("amount, is_active").execute().data
+        or []
+    )
     recurring_total = sum(float(row.get("amount") or 0.0) for row in recurring_rows)
+    active_recurring_count = sum(
+        1 for row in recurring_rows if row.get("is_active", True)
+    )
+
     return {
         "total_spend": round(float(total_spend), 2),
         "by_category": by_category,
-        "by_month": monthly_totals,
+        "by_month": by_month,
         "recurring_total": round(float(recurring_total), 2),
+        "active_recurring_count": active_recurring_count,
+        "timeframe": tf,
+        "anchor_date": anchor.isoformat(),
+        "range_start": range_start_str,
+        "range_end": range_end_str,
+        "period_total": round(float(period_total), 2),
+        "period_by_category": period_by_category,
+        "trend_map": trend_map,
+        "trend_unit": trend_unit,
     }
 
 

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import logging
+from datetime import date
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, File, Form, Header, UploadFile, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -165,8 +167,13 @@ def list_receipts(
 
 
 @api_router.get("/dashboard", response_model=DashboardSummary)
-def dashboard(user: BudgetUser = Depends(get_current_user)) -> DashboardSummary:
-    return DashboardSummary(**get_dashboard_summary())
+def dashboard(
+    timeframe: Literal["day", "week", "month", "all"] = "all",
+    anchor_date: Optional[date] = None,
+) -> DashboardSummary:
+    return DashboardSummary(
+        **get_dashboard_summary(timeframe=timeframe, anchor_date=anchor_date)
+    )
 
 
 @api_router.get("/spend", response_model=list[SpendEntryResponse])

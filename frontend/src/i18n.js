@@ -16,6 +16,11 @@ const translations = {
     accountName: 'Account name',
     accessKey: 'Access key',
     loggedIn: 'Logged in successfully',
+    signedOut: 'Signed out',
+    readOnlyMode: 'Read-only',
+    restrictedTitle: 'Transactions & Editing Restricted',
+    restrictedDesc: 'You are viewing the public read-only dashboard. Sign in to view individual transactions, inspect receipts, and add or edit expenses.',
+    signInToManage: 'Sign in to manage',
 
     // Language
     language: 'Language',
@@ -192,6 +197,11 @@ const translations = {
     accountName: '账户名',
     accessKey: '访问密钥',
     loggedIn: '登录成功',
+    signedOut: '已退出登录',
+    readOnlyMode: '只读模式',
+    restrictedTitle: '交易明细与编辑功能受限',
+    restrictedDesc: '您当前正在浏览只读仪表盘。登录后可查看详细交易记录、收据图片，并添加或编辑支出。',
+    signInToManage: '登录以管理',
 
     // Language
     language: '语言',
