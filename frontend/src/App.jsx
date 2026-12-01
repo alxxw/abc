@@ -49,7 +49,7 @@ const formatMonthInput = (value) => {
 const DEFAULT_RECEIPT_PROMPT = `Analyze this receipt with high precision.
 Extract:
 1. "merchant": Store/vendor name
-2. "date": Transaction date in YYYY-MM-DD format (null if missing)
+2. "date": Default to today's date in YYYY-MM-DD format; only override it if the receipt's printed date is wrong in both DDMMYYYY and MMDDYYYY formats compared to today.
 3. "grand_total": Total charge paid (float)
 4. "line_items": Every item with item name, quantity, unit_price, total_price, and category (Groceries, Dining Out, Alcohol & Drinks, Housing, Utilities, Transportation, Shopping, Entertainment, Healthcare, Personal Care, Furniture, Luxury, Discounts & Adjustments, Other)
 5. Record coupons or refunds with negative total_price under "Discounts & Adjustments".

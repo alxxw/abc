@@ -50,10 +50,11 @@ Your task is to analyze the provided receipt or invoice image and extract struct
    - If unreadable, use "Unknown Merchant".
 
 2. TRANSACTION DATE:
-   - Locate the purchase/transaction date printed on the receipt (check header, footer, tax lines, or transaction timestamp).
-   - Convert strictly to ISO format 'YYYY-MM-DD' (e.g. '2024-11-16' or '2018-09-24').
-   - If the year is 2 digits, infer the 4-digit century (e.g. '18' -> '2018').
-   - If NO date is visible or legible anywhere on the receipt, output null.
+   - Default the transaction date to TODAY ({today_iso}).
+   - Compare any purchase/transaction date printed on the receipt (header, footer, tax lines, or timestamp) against TODAY in BOTH DDMMYYYY ({today_dmy} / {today_dmy_compact}) and MMDDYYYY ({today_mdy} / {today_mdy_compact}) formats (including '-', '.', or 2-digit year variants).
+   - ONLY override the default date if the receipt's printed date is wrong/different in BOTH DDMMYYYY and MMDDYYYY formats compared to today.
+   - If the receipt date matches today in either DDMMYYYY or MMDDYYYY format, or if no date is visible/legible, output "{today_iso}".
+   - Convert any overridden date strictly to ISO format 'YYYY-MM-DD' (if the year is 2 digits, infer the 4-digit century, e.g. '18' -> '2018').
 
 3. LINE ITEMS (CRITICAL: Extract EVERY single item, product, fee, and adjustment):
    - "item": Exact description/name of the product or service (e.g. "Bulmers Original Bottle", "Organic Milk 1L").
@@ -116,8 +117,18 @@ You must output ONLY raw, valid JSON conforming exactly to this structure:
 """
 
 
-def build_receipt_prompt(user_prompt: str | None = None) -> str:
-    base = DEFAULT_RECEIPT_SYSTEM_PROMPT.strip()
+def build_receipt_prompt(
+    user_prompt: str | None = None, today_date: date | None = None
+) -> str:
+    today = today_date or date.today()
+    base = (
+        DEFAULT_RECEIPT_SYSTEM_PROMPT.strip()
+        .replace("{today_iso}", today.isoformat())
+        .replace("{today_dmy}", today.strftime("%d/%m/%Y"))
+        .replace("{today_dmy_compact}", today.strftime("%d%m%Y"))
+        .replace("{today_mdy}", today.strftime("%m/%d/%Y"))
+        .replace("{today_mdy_compact}", today.strftime("%m%d%Y"))
+    )
     if user_prompt and user_prompt.strip() and user_prompt.strip() != base:
         return (
             f"{base}\n\n"
@@ -176,19 +187,41 @@ def ensure_gemini_configured(override_key: str | None = None) -> str:
 def _resolve_receipt_date(
     detected_date: str | None,
     month_override: str | None,
+    today_date: date | None = None,
 ) -> tuple[date, bool]:
     """
     Resolves the receipt transaction date:
-    1. Automatically uses date detected on receipt (formatted YYYY-MM-DD).
+    1. Defaults to today unless the detected receipt date differs from today in both DDMMYYYY and MMDDYYYY formats.
     2. Falls back to user-specified date/month override if receipt had no date.
-    3. Falls back to current UTC date if neither is present.
+    3. Falls back to today's date if neither is present.
 
     Returns:
         (resolved_date, was_detected_from_receipt)
     """
+    today = today_date or date.today()
     if detected_date:
         clean_date = str(detected_date).strip()
-        for fmt in ("%Y-%m-%d", "%Y/%m/%d", "%d/%m/%Y", "%m/%d/%Y", "%d-%m-%Y"):
+        # If the string matches today in either DDMMYYYY or MMDDYYYY (with /, -, ., or no separator), keep today
+        dmy_mdy_formats = (
+            "%d/%m/%Y", "%m/%d/%Y",
+            "%d-%m-%Y", "%m-%d-%Y",
+            "%d.%m.%Y", "%m.%d.%Y",
+            "%d%m%Y", "%m%d%Y",
+            "%d/%m/%y", "%m/%d/%y",
+            "%d-%m-%y", "%m-%d-%y",
+        )
+        parsed_candidates: list[date] = []
+        for fmt in dmy_mdy_formats:
+            try:
+                parsed_candidates.append(datetime.strptime(clean_date, fmt).date())
+            except ValueError:
+                continue
+        if today in parsed_candidates:
+            return today, True
+        if parsed_candidates:
+            return parsed_candidates[0], True
+
+        for fmt in ("%Y-%m-%d", "%Y/%m/%d"):
             try:
                 return datetime.strptime(clean_date, fmt).date(), True
             except ValueError:
@@ -212,7 +245,7 @@ def _resolve_receipt_date(
             except Exception:
                 pass
 
-    return datetime.utcnow().date(), False
+    return today, False
 
 
 def save_receipt_file_to_storage(
