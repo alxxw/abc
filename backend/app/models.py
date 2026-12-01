@@ -23,7 +23,6 @@ class SpendEntry:
     merchant: Optional[str] = None
     notes: Optional[str] = None
     source: str = "manual"
-    month: str = ""
     receipt_path: Optional[str] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None

@@ -286,7 +286,6 @@ def _save_receipt_line_items(
     if not line_items:
         return 0
 
-    month_key = receipt_date.strftime("%Y-%m")
     date_str = receipt_date.isoformat()
     rows = []
     for item in line_items:
@@ -322,7 +321,6 @@ def _save_receipt_line_items(
             "merchant": merchant if merchant and merchant != "Unknown Merchant" else description,
             "notes": f"Receipt item: {description}",
             "source": "receipt_ai",
-            "month": month_key,
         }
         if receipt_path:
             entry_row["receipt_path"] = receipt_path
@@ -335,14 +333,21 @@ def _save_receipt_line_items(
         result = get_supabase_client().table("spend_entries").insert(rows).execute()
         return len(result.data or [])
     except Exception as exc:
-        # Fallback if receipt_path column does not exist yet on Supabase spend_entries table
-        if receipt_path and ("receipt_path" in str(exc) or "column" in str(exc).lower()):
-            logger.warning(
-                f"spend_entries table missing receipt_path column; inserting without it: {exc}"
-            )
-            fallback_rows = [
-                {k: v for k, v in r.items() if k != "receipt_path"} for r in rows
-            ]
+        err_lower = str(exc).lower()
+        # Fallback if legacy DB still has NOT NULL month column or lacks receipt_path
+        if ("month" in err_lower and "null" in err_lower) or (
+            receipt_path and ("receipt_path" in err_lower or "column" in err_lower)
+        ):
+            logger.warning(f"Retrying spend_entries insert with schema fallback: {exc}")
+            fallback_rows = []
+            month_key = build_month_key(receipt_date)
+            for r in rows:
+                nr = dict(r)
+                if "month" in err_lower and "null" in err_lower:
+                    nr["month"] = month_key
+                if receipt_path and ("receipt_path" in err_lower or "column" in err_lower):
+                    nr.pop("receipt_path", None)
+                fallback_rows.append(nr)
             result = (
                 get_supabase_client()
                 .table("spend_entries")
@@ -570,8 +575,14 @@ def analyze_receipt_image(
 def sum_spend_by_category(month: str | None = None) -> dict[str, float]:
     client = get_supabase_client()
     query = client.table("spend_entries").select("category, amount")
-    if month:
-        query = query.eq("month", month)
+    if month and len(month) >= 7:
+        try:
+            month_start = datetime.strptime(f"{month[:7]}-01", "%Y-%m-%d").date()
+            last_day = calendar.monthrange(month_start.year, month_start.month)[1]
+            month_end = month_start.replace(day=last_day)
+            query = query.gte("date", month_start.isoformat()).lte("date", month_end.isoformat())
+        except ValueError:
+            pass
     rows = query.execute().data or []
     totals: dict[str, float] = {}
     for row in rows:
@@ -622,7 +633,7 @@ def get_dashboard_summary(
 
     spend_rows = (
         client.table("spend_entries")
-        .select("date, amount, category, month")
+        .select("date, amount, category")
         .execute()
         .data
         or []
@@ -639,7 +650,7 @@ def get_dashboard_summary(
         cat = row.get("category") or "Uncategorized"
         row_date_raw = row.get("date")
         row_date = str(row_date_raw)[:10] if row_date_raw else ""
-        row_month = row.get("month") or (row_date[:7] if len(row_date) >= 7 else "unknown")
+        row_month = row_date[:7] if len(row_date) >= 7 else "unknown"
 
         total_spend += amount
         by_category[cat] = round(by_category.get(cat, 0.0) + amount, 2)
@@ -738,18 +749,40 @@ def delete_recurring_expense(entry_id: int) -> None:
         raise ValueError("Recurring expense not found")
 
 
+def _to_spend_entry(data: dict[str, Any]) -> SpendEntry:
+    valid_fields = {
+        "id",
+        "date",
+        "amount",
+        "category",
+        "merchant",
+        "notes",
+        "source",
+        "receipt_path",
+        "created_at",
+        "updated_at",
+    }
+    return SpendEntry(**{k: v for k, v in data.items() if k in valid_fields})
+
+
 def add_manual_spend(payload: dict[str, Any]) -> SpendEntry:
     row = {
         key: value
         for key, value in payload.items()
-        if key != "id" and value is not None
+        if key != "id" and key != "month" and value is not None
     }
     row = _serialize_dates_for_supabase(row)
-    month = build_month_key(row.get("date"))
-    row["month"] = month
     row["amount"] = float(row["amount"])
-    result = get_supabase_client().table("spend_entries").insert(row).execute()
-    return SpendEntry(**result.data[0])
+    try:
+        result = get_supabase_client().table("spend_entries").insert(row).execute()
+    except Exception as exc:
+        err_lower = str(exc).lower()
+        if "month" in err_lower and "null" in err_lower:
+            row["month"] = build_month_key(row.get("date"))
+            result = get_supabase_client().table("spend_entries").insert(row).execute()
+        else:
+            raise
+    return _to_spend_entry(result.data[0])
 
 
 def update_manual_spend(entry_id: int, payload: dict[str, Any]) -> SpendEntry:
@@ -761,8 +794,6 @@ def update_manual_spend(entry_id: int, payload: dict[str, Any]) -> SpendEntry:
         and value is not None
     }
     row = _serialize_dates_for_supabase(row)
-    if "date" in row:
-        row["month"] = build_month_key(row["date"])
     result = (
         get_supabase_client()
         .table("spend_entries")
@@ -772,4 +803,4 @@ def update_manual_spend(entry_id: int, payload: dict[str, Any]) -> SpendEntry:
     )
     if not result.data:
         raise ValueError("Spend entry not found")
-    return SpendEntry(**result.data[0])
+    return _to_spend_entry(result.data[0])

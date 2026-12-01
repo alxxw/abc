@@ -155,7 +155,7 @@ def list_receipts(
     try:
         resp = (
             client.table("spend_entries")
-            .select("id, date, merchant, amount, category, receipt_path, month, notes")
+            .select("id, date, merchant, amount, category, receipt_path, notes")
             .not_.is_("receipt_path", "null")
             .order("date", desc=True)
             .execute()

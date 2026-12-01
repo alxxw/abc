@@ -14,7 +14,6 @@ CREATE TABLE IF NOT EXISTS spend_entries (
   merchant VARCHAR(150),
   notes TEXT,
   source VARCHAR(50) DEFAULT 'manual',
-  month VARCHAR(7) NOT NULL,
   receipt_path TEXT,
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW()
@@ -42,12 +41,13 @@ CREATE TABLE IF NOT EXISTS receipt_extractions (
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
--- Ensure receipt_path exists on existing tables
+-- Ensure receipt_path exists on existing tables and drop redundant month column
 ALTER TABLE spend_entries ADD COLUMN IF NOT EXISTS receipt_path TEXT;
+ALTER TABLE spend_entries DROP COLUMN IF EXISTS month;
 ALTER TABLE receipt_extractions ADD COLUMN IF NOT EXISTS receipt_path TEXT;
 
-CREATE INDEX IF NOT EXISTS idx_spend_entries_month
-  ON spend_entries(month);
+CREATE INDEX IF NOT EXISTS idx_spend_entries_date
+  ON spend_entries(date);
 
 CREATE INDEX IF NOT EXISTS idx_spend_entries_category
   ON spend_entries(category);

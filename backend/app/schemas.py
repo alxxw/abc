@@ -26,7 +26,6 @@ class SpendEntryInput(BaseModel):
     merchant: Optional[str] = None
     notes: Optional[str] = None
     source: str = "manual"
-    month: Optional[str] = None
     receipt_path: Optional[str] = None
     receipt_url: Optional[str] = None
 
