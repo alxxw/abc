@@ -16,15 +16,6 @@ const safeDate = (val) => {
   return isNaN(d.getTime()) ? new Date() : d;
 };
 
-const startOfWeek = (value) => {
-  const date = safeDate(value);
-  const day = date.getDay();
-  const diff = (day === 0 ? -6 : 1) - day;
-  date.setDate(date.getDate() + diff);
-  date.setHours(0, 0, 0, 0);
-  return date;
-};
-
 const addDays = (value, days) => {
   const date = safeDate(value);
   date.setDate(date.getDate() + days);
@@ -496,12 +487,12 @@ function App() {
       for (let i = 6; i >= 0; i--) { const d = addDays(anchor, -i); emptyTrendMap[formatDateInput(d)] = 0; }
     } else if (chartTimeframe === 'week') {
       trendUnit = 'day';
-      const wStart = startOfWeek(anchorDate);
-      const wEnd = addDays(wStart, 6);
+      const wStart = addDays(anchor, -6);
+      const wEnd = anchor;
       rangeStart = formatDateInput(wStart);
       rangeEnd = formatDateInput(wEnd);
       periodLabel = `${wStart.toLocaleDateString(locale, { month: 'short', day: 'numeric' })} – ${wEnd.toLocaleDateString(locale, { month: 'short', day: 'numeric', year: 'numeric' })}`;
-      for (let i = 0; i < 7; i++) { const d = addDays(wStart, i); emptyTrendMap[formatDateInput(d)] = 0; }
+      for (let i = 6; i >= 0; i--) { const d = addDays(anchor, -i); emptyTrendMap[formatDateInput(d)] = 0; }
     } else if (chartTimeframe === 'month') {
       trendUnit = 'month';
       const y = anchor.getFullYear(), m = anchor.getMonth();

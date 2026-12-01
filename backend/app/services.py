@@ -634,10 +634,10 @@ def _resolve_dashboard_window(
         return anchor, anchor, trend_map, "day"
 
     if timeframe == "week":
-        week_start = anchor - timedelta(days=anchor.weekday())
-        week_end = week_start + timedelta(days=6)
-        for offset in range(7):
-            trend_map[(week_start + timedelta(days=offset)).isoformat()] = 0.0
+        week_start = anchor - timedelta(days=6)
+        week_end = anchor
+        for offset in range(6, -1, -1):
+            trend_map[(anchor - timedelta(days=offset)).isoformat()] = 0.0
         return week_start, week_end, trend_map, "day"
 
     if timeframe == "month":
@@ -659,7 +659,7 @@ def get_dashboard_summary(
 ) -> dict[str, Any]:
     client = get_supabase_client()
     tf = timeframe if timeframe in ("day", "week", "month", "all") else "all"
-    anchor = anchor_date or datetime.utcnow().date()
+    anchor = anchor_date or date.today()
     range_start_dt, range_end_dt, trend_map, trend_unit = _resolve_dashboard_window(tf, anchor)
     range_start_str = range_start_dt.isoformat() if range_start_dt else None
     range_end_str = range_end_dt.isoformat() if range_end_dt else None
