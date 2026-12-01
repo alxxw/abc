@@ -478,7 +478,7 @@ textarea {
 }
 
 .stats-grid {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
 .two-col {
@@ -854,6 +854,33 @@ textarea {
   display: flex;
   align-items: center;
   gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.explorer-date-filters {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.date-filter-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.78rem;
+  color: #94a3b8;
+}
+
+.date-filter-field input {
+  min-width: 132px;
+  padding: 0.42rem 0.6rem;
+  font-size: 0.82rem;
+}
+
+.clear-filters-btn {
+  padding: 0.4rem 0.7rem;
+  font-size: 0.78rem;
 }
 
 .week-summary-card {

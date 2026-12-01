@@ -86,6 +86,9 @@ function App() {
   const [chartTimeframe, setChartTimeframe] = useState('week');
   const [anchorDate, setAnchorDate] = useState(formatDateInput(new Date()));
   const [filterTransactionsByChart, setFilterTransactionsByChart] = useState(true);
+  const [filterMonth, setFilterMonth] = useState('');
+  const [filterDateFrom, setFilterDateFrom] = useState('');
+  const [filterDateTo, setFilterDateTo] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [apiKeyStatus, setApiKeyStatus] = useState({ has_gemini_api_key: false, gemini_api_key_masked: '' });
   const [apiKeyModalOpen, setApiKeyModalOpen] = useState(false);
@@ -170,6 +173,9 @@ function App() {
     setReceiptResult(null);
     setViewingReceipt(null);
     setSearchQuery('');
+    setFilterMonth('');
+    setFilterDateFrom('');
+    setFilterDateTo('');
     setFilterReceiptsOnly(false);
     resetSpendForm();
     resetRecurringForm();
@@ -554,6 +560,15 @@ function App() {
     if (filterTransactionsByChart && chartTimeframe !== 'all' && chartData.rangeStart && chartData.rangeEnd) {
       rows = rows.filter((item) => item.date >= chartData.rangeStart && item.date <= chartData.rangeEnd);
     }
+    if (filterMonth) {
+      rows = rows.filter((item) => (item.date || '').slice(0, 7) === filterMonth);
+    }
+    if (filterDateFrom) {
+      rows = rows.filter((item) => (item.date || '') >= filterDateFrom);
+    }
+    if (filterDateTo) {
+      rows = rows.filter((item) => (item.date || '') <= filterDateTo);
+    }
     if (filterReceiptsOnly) {
       rows = rows.filter((item) => Boolean(item.receipt_path));
     }
@@ -566,7 +581,7 @@ function App() {
       );
     }
     return rows;
-  }, [spendRows, filterTransactionsByChart, filterReceiptsOnly, chartTimeframe, chartData, searchQuery]);
+  }, [spendRows, filterTransactionsByChart, filterMonth, filterDateFrom, filterDateTo, filterReceiptsOnly, chartTimeframe, chartData, searchQuery]);
 
   const filteredSpendTotal = filteredSpendRows.reduce((sum, item) => sum + Number(item.amount || 0), 0);
 
@@ -753,14 +768,6 @@ function App() {
           <strong>${Number(dashboard?.recurring_total || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
           <span className="card-footnote">{t('activeSubscriptions', { count: activeSubscriptionsCount })}</span>
         </div>
-        <div className="card">
-          <div className="card-top">
-            <span>{t('activeCategories')}</span>
-            <span className="card-icon">🏷️</span>
-          </div>
-          <strong>{Object.keys(categoryMap).length}</strong>
-          <span className="card-footnote">{t('trackedGroups')}</span>
-        </div>
       </section>
 
       {/* Timeframe & Chart Granularity */}
@@ -847,17 +854,94 @@ function App() {
           <div className="filter-title-wrap">
             <h2>{t('transactionsExplorer')}</h2>
             <span className="panel-subtitle">
-              {filterTransactionsByChart && chartTimeframe !== 'all'
-                ? t('filteredToActive', { timeframe: t(chartTimeframe), period: chartData.periodLabel })
-                : t('allTransactions')}
+              {(filterDateFrom || filterDateTo)
+                ? t('filteredToRange', { from: filterDateFrom || '…', to: filterDateTo || '…' })
+                : filterMonth
+                  ? t('filteredToMonth', { month: filterMonth })
+                  : (filterTransactionsByChart && chartTimeframe !== 'all'
+                    ? t('filteredToActive', { timeframe: t(chartTimeframe), period: chartData.periodLabel })
+                    : t('allTransactions'))}
             </span>
           </div>
           <div className="filter-inputs-row">
             <div className="search-input-wrap">
               <input type="text" placeholder={t('searchPlaceholder')} value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} className="search-input" />
             </div>
+            <div className="explorer-date-filters">
+              <label className="date-filter-field">
+                <span>{t('filterMonth')}</span>
+                <input
+                  type="month"
+                  value={filterMonth}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setFilterMonth(val);
+                    if (val) {
+                      setFilterDateFrom('');
+                      setFilterDateTo('');
+                      setFilterTransactionsByChart(false);
+                    }
+                  }}
+                />
+              </label>
+              <label className="date-filter-field">
+                <span>{t('dateFrom')}</span>
+                <input
+                  type="date"
+                  value={filterDateFrom}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setFilterDateFrom(val);
+                    if (val) {
+                      setFilterMonth('');
+                      setFilterTransactionsByChart(false);
+                    }
+                  }}
+                />
+              </label>
+              <label className="date-filter-field">
+                <span>{t('dateTo')}</span>
+                <input
+                  type="date"
+                  value={filterDateTo}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setFilterDateTo(val);
+                    if (val) {
+                      setFilterMonth('');
+                      setFilterTransactionsByChart(false);
+                    }
+                  }}
+                />
+              </label>
+              {(filterMonth || filterDateFrom || filterDateTo) && (
+                <button
+                  type="button"
+                  className="ghost pill-btn clear-filters-btn"
+                  onClick={() => {
+                    setFilterMonth('');
+                    setFilterDateFrom('');
+                    setFilterDateTo('');
+                  }}
+                >
+                  {t('clearFilters')}
+                </button>
+              )}
+            </div>
             <div className="filter-quick-buttons">
-              <button type="button" className={`ghost pill-btn ${filterTransactionsByChart ? 'active' : ''}`} onClick={() => setFilterTransactionsByChart(!filterTransactionsByChart)}>
+              <button
+                type="button"
+                className={`ghost pill-btn ${filterTransactionsByChart ? 'active' : ''}`}
+                onClick={() => {
+                  const next = !filterTransactionsByChart;
+                  setFilterTransactionsByChart(next);
+                  if (next) {
+                    setFilterMonth('');
+                    setFilterDateFrom('');
+                    setFilterDateTo('');
+                  }
+                }}
+              >
                 {filterTransactionsByChart ? t('filteredTo', { timeframe: t(chartTimeframe === 'all' ? 'allTime' : chartTimeframe) }) : t('showingAllTime')}
               </button>
               <button
